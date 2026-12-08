@@ -1485,6 +1485,17 @@ impl Memory {
     /// kernel scans per frame over static unpacked arenas.
     fn bring_up(&self, list: &HostList, has_land: bool) {
         const DIRTY_WINDOW: u64 = DIR_DIRTY_WINDOW;
+        list.mark_reads_heap();
+        self.directory.1.mark_shared_blind();
+        if let Some((_, vas)) = &self.vas {
+            vas.mark_shared_blind();
+        }
+        for shadow in self.slot_shadows.iter().flatten() {
+            shadow.mark_shared_blind();
+        }
+        for chunk in &self.arena_chunks {
+            chunk.shadow.mark_shared_blind();
+        }
         let (dir_start, dir_len) = self.directory.1.span();
         let refresh_dir = |off: u64, len: u64| {
             self.directory.1.refresh(list, dir_start + off, len);
@@ -2033,6 +2044,7 @@ pub(crate) fn ready(
     }
     let faults = m.faults_gpu();
     if first_read {
+        list.mark_reads_heap();
         if let Some((sink, _)) = &m.fault_sink {
             list.keep(sink);
         } else {
