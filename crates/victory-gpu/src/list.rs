@@ -3129,7 +3129,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                             != 0
                             || is_read_layout(tb.layout_after))
                     {
-                        const COPY_SOURCE: u32 = 0x800;
                         let want_copy = tb.scopes.access_after & groups::access::COPY_SOURCE != 0;
                         let want_srv = tb.scopes.access_after & groups::access::SHADER_RESOURCE != 0
                             || is_read_layout(tb.layout_after);
@@ -3158,7 +3157,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                                 & !(groups::access::SHADER_RESOURCE | groups::access::COPY_SOURCE)
                                 == 0
                             && (tb.scopes.access_after & groups::access::SHADER_RESOURCE == 0
-                                || (target_state & SHADER_READ) == SHADER_READ)
+                                || (target_state & shader_read) == shader_read)
                             && (tb.scopes.access_after & groups::access::COPY_SOURCE == 0
                                 || (target_state & COPY_SOURCE) != 0)
                         {
@@ -3183,9 +3182,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                             == 0
                     {
                         let target_state = if tb.scopes.access_after == groups::access::SHADER_RESOURCE
-                            && crate::host::legal_for(copy.flags(), SHADER_READ) == SHADER_READ
+                            && crate::host::legal_for(copy.flags(), shader_read) == shader_read
                         {
-                            Some(SHADER_READ)
+                            Some(shader_read)
                         } else if tb.scopes.access_after == groups::access::COPY_SOURCE {
                             Some(COPY_SOURCE)
                         } else {
@@ -3219,7 +3218,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                                 & !(groups::access::SHADER_RESOURCE | groups::access::COPY_SOURCE)
                                 == 0
                             && (tb.scopes.access_before & groups::access::SHADER_RESOURCE == 0
-                                || (prev_state & SHADER_READ) == SHADER_READ)
+                                || (prev_state & shader_read) == shader_read)
                             && (tb.scopes.access_before & groups::access::COPY_SOURCE == 0
                                 || (prev_state & COPY_SOURCE) != 0)
                             && tb.scopes.access_after == groups::access::UNORDERED_ACCESS

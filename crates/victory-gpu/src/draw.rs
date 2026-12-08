@@ -8875,6 +8875,10 @@ pub(crate) fn sanitize_shading_rate(
 }
 
 pub(crate) fn shading_rate(list: &HostList, base_rate: u32, combiners: [u32; 2]) {
+    if list.is_compute() {
+        list.mark_compute_illegal();
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("SHADING RATE {base_rate:#x} {combiners:?}")
@@ -8900,6 +8904,10 @@ pub(crate) fn shading_rate(list: &HostList, base_rate: u32, combiners: [u32; 2])
 }
 
 pub(crate) fn shading_rate_image(list: &HostList, resource: This) {
+    if list.is_compute() {
+        list.mark_compute_illegal();
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("SHADING RATE IMAGE {resource:?}")

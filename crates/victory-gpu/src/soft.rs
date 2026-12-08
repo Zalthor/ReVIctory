@@ -673,26 +673,37 @@ fn settle(waiting: &[(usize, u64)], keep: impl Fn(usize) -> bool) {
 }
 
 /// The pages of `pages` (sorted, deduplicated page numbers) are not the table's
-/// any more: their stamps go in one batched lock acquisition.
+/// any more: their stamps go in one batched lock acquisition per touched shard.
 fn unstamp_pages(pages: &[usize]) {
     if pages.is_empty() || !ANY.load(Ordering::Acquire) {
         return;
     }
-    let mut removed = Vec::new();
-    {
-        let mut stamps = STAMPS.write().unwrap_or_else(|e| e.into_inner());
+    let first_shard = stamp_shard_index(pages[0]);
+    if pages.iter().all(|&p| stamp_shard_index(p) == first_shard) {
+        let mut stamps = STAMPS[first_shard].0.write().unwrap_or_else(|e| e.into_inner());
         for &page in pages {
             if stamps.remove(&page).is_some() {
                 STAMPED.set(page, false);
-                removed.push(page);
             }
         }
+        return;
     }
-    if !removed.is_empty() {
-        let mut frames = STAMP_FRAMES.write().unwrap_or_else(|e| e.into_inner());
-        for page in removed {
-            frames.remove(&page);
+    let mut by_shard: Vec<(usize, usize)> = pages.iter().map(|&p| (stamp_shard_index(p), p)).collect();
+    by_shard.sort_unstable();
+    let mut i = 0;
+    while i < by_shard.len() {
+        let shard = by_shard[i].0;
+        let mut end = i + 1;
+        while end < by_shard.len() && by_shard[end].0 == shard {
+            end += 1;
         }
+        let mut stamps = STAMPS[shard].0.write().unwrap_or_else(|e| e.into_inner());
+        for &(_, page) in &by_shard[i..end] {
+            if stamps.remove(&page).is_some() {
+                STAMPED.set(page, false);
+            }
+        }
+        i = end;
     }
 }
 
@@ -720,7 +731,7 @@ pub fn title_memory_soft_clear_bit(at: usize) {
 /// `removed` (transitions to non-soft) and `added` (transitions to soft).
 /// Processes `removed` before `added` so an address present in both preserves
 /// exact `(at, false)` then `(at, true)` semantics while taking each GPU-side
-/// lock (`STAMPS`, `STAMP_FRAMES`, `FINALS`, descriptor remap) once per batch.
+/// lock (`STAMPS`, `FINALS`, descriptor remap) once per batch.
 pub fn title_memory_soft_batch(removed: &[usize], added: &[usize]) {
     if !removed.is_empty() {
         let mut rem_pages: Vec<usize> = removed.iter().map(|&at| at / PAGE).collect();

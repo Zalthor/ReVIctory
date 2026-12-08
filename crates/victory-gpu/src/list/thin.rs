@@ -1365,6 +1365,7 @@ fn op_requires_direct(op: u64, args: &[u64]) -> bool {
         VIEWPORTS
             | SCISSORS
             | BLEND_FACTOR
+            | SHADING_RATE
             | GRAPHICS_CONSTANTS
             | INDEX_BUFFER
             | VERTEX_BUFFERS
@@ -1376,6 +1377,7 @@ fn op_requires_direct(op: u64, args: &[u64]) -> bool {
         o if o == Plain::TOPOLOGY as u64
             || o == Plain::STENCIL_REF as u64
             || o == Plain::DEPTH_BOUNDS as u64
+            || o == Plain::SHADING_RATE_IMAGE as u64
             || o == Plain::GRAPHICS_TABLE as u64
             || o == Plain::GRAPHICS_CONSTANT as u64
             || o == Plain::GRAPHICS_VIEW as u64
@@ -2367,7 +2369,7 @@ mod tests {
     /// left in both tables alike records nothing.
     #[test]
     fn every_recording_method_is_written_down() {
-        const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 124];
+        const NOTHING: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 28, 29, 33, 34, 73, 99, 126];
         let mine: Vec<usize> = MINE.iter().map(|m| m.0).collect();
         for (slot, _) in METHODS.iter().chain(MORE_METHODS.iter()) {
             assert!(mine.contains(slot) != NOTHING.contains(slot), "slot {slot}");

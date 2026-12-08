@@ -1418,14 +1418,28 @@ mod prep_cache {
         if let Some(entry) = found {
             let still = if !meshlet_check() {
                 true
-            } else if entry.checked_at.load(Ordering::Relaxed) == frame {
+            } else if is_stream_readonly_va(ib_aligned) || entry.checked_at.load(Ordering::Relaxed) == frame {
+                if entry.checked_at.load(Ordering::Relaxed) != frame {
+                    entry.checked_at.store(frame, Ordering::Relaxed);
+                }
+                MESHLET_LOOKS[0].fetch_add(1, Ordering::Relaxed);
+                true
+            } else if !meshlet_check_always()
+                && crate::watch::unchanged_by_bits(
+                    ib_aligned as usize,
+                    ib_aligned.saturating_add(entry.source) as usize,
+                    entry.checked_asking.load(Ordering::Acquire),
+                )
+            {
+                entry.checked_at.store(frame, Ordering::Relaxed);
                 MESHLET_LOOKS[0].fetch_add(1, Ordering::Relaxed);
                 true
             } else {
-                let header_ok = title_bytes_fixed::<16>(ib_aligned) == Some(entry.head16);
                 let need_full = meshlet_check_always()
                     || frame.saturating_sub(entry.full_checked_at.load(Ordering::Relaxed))
                         >= MESHLET_FULL_RECHECK_FRAMES;
+                let check_asking = if need_full { crate::watch::next_asking() } else { 0 };
+                let header_ok = title_bytes_fixed::<16>(ib_aligned) == Some(entry.head16);
                 let ok = header_ok
                     && (!need_full
                         || with_title_slice(ib_aligned, entry.source, |bytes| stamp_of([bytes]))
@@ -1435,6 +1449,7 @@ mod prep_cache {
                     entry.checked_at.store(frame, Ordering::Relaxed);
                     if need_full {
                         entry.full_checked_at.store(frame, Ordering::Relaxed);
+                        entry.checked_asking.store(check_asking, Ordering::Release);
                     }
                     MESHLET_LOOKS[1].fetch_add(1, Ordering::Relaxed);
                     true
@@ -1447,6 +1462,7 @@ mod prep_cache {
                 return;
             }
         }
+        let decode_asking = crate::watch::next_asking();
         let Some(head16) = title_bytes_fixed::<16>(ib_aligned) else {
             return;
         };
@@ -1474,6 +1490,7 @@ mod prep_cache {
             stamp,
             checked_at: AtomicU64::new(frame),
             full_checked_at: AtomicU64::new(frame),
+            checked_asking: AtomicU64::new(decode_asking),
         });
         let mut cache = mgr.decoded_ibs.write().unwrap_or_else(|e| e.into_inner());
         cache.insert(key, entry);
@@ -1791,7 +1808,7 @@ mod prep_cache {
 
         #[test]
         fn ib_max_cache_populates_and_invalidates_on_unmap() {
-            let vibs = RwLock::new(TrackedBTree::new(Arc::new(VaBuckets::new())));
+            let vibs = RwLock::new(TrackedBTree::new(VaBuckets::new()));
             let indices: Vec<u16> = vec![0, 5, 2, 1, 42, 3];
             let bytes: Vec<u8> = indices.iter().flat_map(|v| v.to_le_bytes()).collect();
             let va = bytes.as_ptr() as u64;
