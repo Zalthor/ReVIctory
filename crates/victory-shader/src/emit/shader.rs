@@ -963,7 +963,7 @@ impl Shader {
                     .filter(|e| e.row == unused.row && e.usage != 0)
                     .map(|e| e.interp);
                 if let Some(mode) = modes.next()
-                    && (mode == 1 || unused.comp == 9)
+                    && (mode == 1 || matches!(unused.comp, 8 | 9))
                     && modes.all(|other| other == mode)
                 {
                     self.inputs[index].interp = mode;
@@ -975,8 +975,15 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
-        let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let compute = self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
+        let mut passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
+            if !self.pixel
+                && (self.mesh.is_some() || compute)
+                && (passes & super::bitcode::opt::FOLD) != 0
+            {
+                passes |= super::bitcode::opt::SINK;
+            }
             self.m.fast_math = super::fast_math();
             self.m.threads = self.threads;
             self.m.wave_size = self.wave_size;
@@ -1013,7 +1020,6 @@ impl Shader {
         // Unordered views outside pixel and compute programs (memory by
         // address), as DXC counts them: ranges declared below, not views
         // picked from the heap (VIctory a1a2077a).
-        let compute = self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none();
         if !self.root_uavs.is_empty() && !self.pixel && !compute {
             self.flags |= flags::UAVS_EVERY_STAGE;
         }
@@ -1288,11 +1294,26 @@ impl Shader {
         }
         // Entry properties: shader flags (tag 0), geometry state (1),
         // thread-group size (4), wave size (11).
+        // `dx.entryPoints` ShaderFlags must carry `NATIVE_LOW_PRECISION` whenever
+        // any signature element uses native 16-bit (`comp == 8`), even if dead-code
+        // elimination removes all 16-bit IR ops (while `SFI0` only sets `0x4_0000`
+        // when `used.low_precision` is true via `self.flags`).
+        let sig_low_precision = self
+            .inputs
+            .iter()
+            .chain(&self.outputs)
+            .chain(&self.prims)
+            .any(|e| e.comp == 8);
+        let entry_flags = if sig_low_precision {
+            self.flags | flags::NATIVE_LOW_PRECISION
+        } else {
+            self.flags
+        };
         let mut props = Vec::new();
-        if self.flags != 0 {
+        if entry_flags != 0 {
             props.push(i32c(&mut self, 0));
             let i64t = self.m.int(64);
-            let f = self.m.int_const(i64t, self.flags as i64);
+            let f = self.m.int_const(i64t, entry_flags as i64);
             props.push(self.m.md_value(f));
         }
         if let Some(g) = self.geometry {

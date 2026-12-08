@@ -464,6 +464,23 @@ fn store_floor_given() {
     STORE_FLOOR_SITES.set(STORE_FLOOR_SITES.get() + 1);
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SHADER_OPT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_shader_opt<T>(opt: u32, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_SHADER_OPT.with(|c| c.set(self.0));
+        }
+    }
+    let _reset = Reset(TEST_SHADER_OPT.with(|c| c.replace(Some(opt))));
+    f()
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
@@ -479,11 +496,17 @@ fn store_floor_given() {
 ///   64 the dwords of one console load read by one call for every four
 ///   (not on unless asked: `127` is every pass with it),
 ///   128 reuse identical raw SRV loads across dominated blocks within an
-///   unbroken memory region (`191` adds it to the defaults).
+///   unbroken memory region (`191` adds it to the defaults),
+///   256 pressure-aware sinking of pure expressions across branches (enabled on
+///   mesh and compute stages when `FOLD` is set).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    #[cfg(test)]
+    if let Some(v) = TEST_SHADER_OPT.with(|c| c.get()) {
+        return v;
+    }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("VICTORY_SHADER_OPT").ok().as_deref()))
 }
@@ -1312,7 +1335,7 @@ fn emit_program(
             (13, _) => 1,
             // Until a read says which mode (`lower`).
             (28, _) => 2,
-            (0 | 6 | 7, 9) => 2,
+            (0 | 6 | 7, 8 | 9) => 2,
             (0, _) => 1,
             _ => 0,
         };
@@ -1330,7 +1353,7 @@ fn emit_program(
         for e in &mut inputs {
             e.interp = match (e.kind, e.comp) {
                 (3, _) => 4,
-                (0 | 6 | 7, 9) => 2,
+                (0 | 6 | 7, 8 | 9) => 2,
                 (0, _) => 1,
                 _ => 0,
             };
@@ -1574,14 +1597,16 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
                 });
             }
         };
-        // 16-bit elements are declared 32-bit; reading or writing one
-        // converts (16-bit values travel packed on the console).
+        // Keep arbitrary 16-bit floats native f16 (`comp = 8`, DXIL Half) when
+        // the host supports SM 6.2 16-bit shader ops, halving MS->PS LDS
+        // staging; fall back to 32-bit widening (`9`) otherwise.
         let raw = u32_at(part, at + 16)?;
         let comp = match (kind, raw) {
             // DXIL declares the front face a uint (the validator insists).
             (13, _) => 5,
             (_, 1 | 4) => 5,
             (_, 2 | 5) => 4,
+            (0, 6) if lower::host_native_fp16() => 8,
             (_, 3 | 6) => 9,
             (_, c) => {
                 return Err(ShaderError::Unsupported {
