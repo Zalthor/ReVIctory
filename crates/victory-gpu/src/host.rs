@@ -5072,6 +5072,7 @@ mod place;
 pub(crate) mod prep;
 pub(crate) mod preludes;
 pub(crate) mod rec;
+mod present_stage;
 mod send;
 mod send_stage;
 mod upq;
@@ -7027,7 +7028,7 @@ impl Host {
     pub(crate) fn execute(&self, runs: &[&HostList]) {
         // Behind what the title's queues were given before it.
         crate::queue::before_sync();
-        let _ = self.submit(runs, &[], false);
+        let _ = self.submit(runs, &[], false, None);
     }
 
     /// A queue's submission with [`late`]: the host lists `lists`, taken
@@ -7135,7 +7136,7 @@ impl Host {
         }
         let sent = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
-            self.submit(&runs, parts, true)
+            self.submit(&runs, parts, true, None)
         };
         let Some((mut submitted, sent)) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
@@ -7216,11 +7217,24 @@ impl Host {
         self.execute_owns(&[list])
     }
 
+    /// [`Host::execute_own`] paired with a deferred present reservation
+    /// ([`present_stage`]): skips `send_stage::drain()` on `victory-submit`
+    /// and runs `present` inline on `victory-send` immediately after
+    /// `victory-send` executes `list` and signals `host.fence`.
+    fn execute_own_present(&self, list: &HostList, present: present_stage::Ticket) -> u64 {
+        self.execute_owns_inner(&[list], Some(present))
+    }
+
     /// [`Host::execute_own`] of several lists, in order.
     fn execute_owns(&self, lists: &[&HostList]) -> u64 {
+        self.execute_owns_inner(lists, None)
+    }
+
+    fn execute_owns_inner(&self, lists: &[&HostList], post_present: Option<present_stage::Ticket>) -> u64 {
+        let has_post_present = post_present.is_some();
         late_threads();
         OWN_LIST.set(own_needs_no_records());
-        let submitted = self.submit(lists, &[], true);
+        let submitted = self.submit(lists, &[], true, post_present);
         OWN_LIST.set(false);
         let Some((submitted, sent)) = submitted else {
             return 0;
@@ -7260,9 +7274,13 @@ impl Host {
         RELAY_MOVED.notify_one();
         // With the send stage: release `submitted` before draining so nothing
         // waits on the submission lock while the copy finishes queuing ahead
-        // of DXGI's Present.
+        // of DXGI's Present. When `post_present` is attached, `victory-send`
+        // runs `Present` inline right after executing the copy, so
+        // `victory-submit` does not stall in `send_stage::drain()`.
         drop(submitted);
-        send_stage::drain();
+        if !has_post_present {
+            send_stage::drain();
+        }
         number
     }
 
@@ -7584,7 +7602,13 @@ impl Host {
     /// `parts`: the lists of `runs` at which another part begins
     /// ([`joins`]): those go to the queue in calls of their own, one after the
     /// other, as they would have.
-    fn submit<'a>(&'a self, runs: &[&HostList], parts: &[(usize, bool)], late: bool) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
+    fn submit<'a>(
+        &'a self,
+        runs: &[&HostList],
+        parts: &[(usize, bool)],
+        late: bool,
+        post_present: Option<present_stage::Ticket>,
+    ) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
         // Any submission carrying a one-shot linear RT capture (e.g. phone photo
         // or selfie) lands synchronously so CPU encoders reading 2 frames later
         // never race ahead of GPU completion.
@@ -8252,6 +8276,7 @@ impl Host {
                     cuts,
                     submission: this_submission,
                     value: this_fence,
+                    post_present,
                     #[cfg(feature = "diagnostics")]
                     stamp,
                 });
@@ -8276,6 +8301,9 @@ impl Host {
                 stage.next("submit: noting what is in the air");
                 if let Err(e) = signalled {
                     fail(format_args!("a submission sent ahead could not be followed by a signal ({e})"));
+                }
+                if let Some(present) = post_present {
+                    present.run();
                 }
             }
             #[cfg(feature = "diagnostics")]
@@ -8422,6 +8450,9 @@ impl Host {
                 self.removal_data(runs),
                 last_notes(runs)
             ));
+        }
+        if let Some(present) = post_present {
+            present.run();
         }
         submitting(3, runs.len());
         stage.next("submit: copying back");
